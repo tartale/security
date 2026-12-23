@@ -14,7 +14,7 @@ from typing import Any
 
 from rotator.destinations import DestinationError
 
-STAMP = "%Y%m%dT%H%M%SZ"
+STAMP = "%Y%m%dT%H%M%S%fZ"
 
 
 def _safe(credential_id: str) -> str:
@@ -23,7 +23,6 @@ def _safe(credential_id: str) -> str:
 
 def save(directory: Path, credential_id: str, entries: list[tuple[str, Any]]) -> Path:
     """Write `(label, backup)` pairs for one rotation and return the file's path."""
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = datetime.now(UTC)
     path = directory / f"{_safe(credential_id)}-{now.strftime(STAMP)}.json"
     body = {
@@ -32,6 +31,7 @@ def save(directory: Path, credential_id: str, entries: list[tuple[str, Any]]) ->
         "targets": [{"label": label, "backup": asdict(backup)} for label, backup in entries],
     }
     try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(body, f, indent=2)
@@ -41,7 +41,7 @@ def save(directory: Path, credential_id: str, entries: list[tuple[str, Any]]) ->
 
 
 def latest(directory: Path, credential_id: str) -> Path | None:
-    pattern = re.compile(rf"{re.escape(_safe(credential_id))}-\d{{8}}T\d{{6}}Z\.json")
+    pattern = re.compile(rf"{re.escape(_safe(credential_id))}-\d{{8}}T\d{{12}}Z\.json")
     found = sorted(p for p in directory.glob("*.json") if pattern.fullmatch(p.name))
     return found[-1] if found else None
 

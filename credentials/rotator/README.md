@@ -12,7 +12,7 @@ One command per credential (or one for everything due) that:
 1. Obtains a new credential from the provider (fully automatic where an API exists,
    *assisted* where it does not).
 2. Verifies the new credential works before touching anything else.
-3. Saves it to the central store (Bitwarden).
+3. Saves it to the vault (Bitwarden).
 4. Updates every configured destination (`.env` / `.envrc` files).
 5. Revokes the old credential (or prompts you to), and writes an audit log entry.
 
@@ -44,14 +44,15 @@ Details and verification status per provider: [docs/providers.md](docs/providers
 
 ## Key design ideas
 
-- **Inventory file** lists every credential: provider, mode, where it is stored, where it
-  is distributed. See [docs/design.md](docs/design.md).
+- **Config file** lists the vault, the providers and every credential: provider, mode, where it
+  is kept in the vault, where it is distributed. See [docs/design.md](docs/design.md).
 - **Adapters**: provider adapters (`create`, `verify`, `revoke`, `console_url`) and
   destination adapters (`write`, `read_current`).
-- **Verify before write; store before distribute; revoke last.** The old credential
+- **Verify before write; vault before distribute; revoke last.** The old credential
   stays valid until every destination has succeeded.
-- **Pre-opened console URLs** for assisted providers, opened in the system browser so the
-  tool never touches your sessions or passwords.
+- **Pre-filled console URLs** for assisted providers, opened in your desktop browser (or printed
+  when there is no desktop) so the tool never touches your sessions or passwords. A classic
+  GitHub token's URL carries the existing token's scopes.
 - **Secrets never appear in argv, logs, or shell history.** Masked prompt or
   environment input only.
 
@@ -93,17 +94,28 @@ secret values. `inventory.example.yaml` documents the schema.
 ```
 ./security credentials rotate ID --dry-run   # show the steps, change nothing
 ./security credentials rotate ID             # rotate one credential
+./security credentials rotate ID --restore   # put back the values saved before ID's last rotation
 ./security credentials rotate --due [--within 14]   # what is due; exit 1 if any is overdue
 ```
 
-`rotate` asks before overwriting (`--yes` skips that one question). For assisted providers it
-opens the console in your browser, prints the URL, and reads the new secret from a hidden
-prompt. Revoking the old credential is a console step you confirm; exit code 2 means the
+`rotate` lists what it will overwrite and asks before doing so (`--yes` skips that one
+question). Before the first write it saves the current values to
+`credentials/backups/<id>-<timestamp>.json` (directory `0700`, files `0600`). The files hold the
+old secrets in plain text and are never deleted, so they are a history of old credentials; treat
+the folder like your env files. `--restore` puts back the most recent one (it does not un-revoke
+the old credential at the provider). For assisted providers it opens the console in your desktop
+browser, or prints the URL when there is no desktop (ssh, NAS), and reads the new secret from a
+hidden prompt. Revoking the old credential is a console step you confirm; exit code 2 means the
 rotation worked but you said the old credential is still active. Secrets come in only through
 the hidden prompt and the environment (manager tokens such as `CLOUDFLARE_ROTATOR_TOKEN`,
 `JIRA_ROTATOR_TOKEN`), never argv. If the vault is locked and `BW_SESSION` is unset, `rotate`
 asks for the Bitwarden master password (hidden) and unlocks it for that run; log in once first
-with `bw login --apikey`.
+with `bw login --apikey`. To avoid the prompt, unlock once per shell with
+`export BW_SESSION="$(bw unlock --raw)"`. A missing `bw` is reported before anything else, with
+the install command (`brew` and/or `npm`, whichever is present) on its own line.
+
+Destination paths may contain `~` and `$VAR` / `${VAR}`; they are expanded when used, and an
+unset variable is an error.
 
 Every step is appended to `audit.log` (JSON lines, next to the inventory file; override with
 `ROTATOR_AUDIT_LOG`). It records credential id, provider, step and outcome, never values. `due`

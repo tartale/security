@@ -131,7 +131,7 @@ def credential(provider, ref):
         id="c",
         provider=provider,
         mode="auto",
-        store=inventory.Store(type="bitwarden", item="i"),
+        vault=inventory.Vault(type="bitwarden", item="i"),
         destinations=[],
         rotate_every_days=90,
         provider_ref=ref,

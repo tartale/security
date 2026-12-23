@@ -15,7 +15,7 @@ def credential(**ref):
         id="jira-dc-personal",
         provider="jira-data-center",
         mode="auto",
-        store=inventory.Store(type="bitwarden", item="i"),
+        vault=inventory.Vault(type="bitwarden", item="i"),
         destinations=[],
         rotate_every_days=60,
         grace_days=3,

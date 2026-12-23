@@ -89,7 +89,14 @@ Docs: https://confluence.atlassian.com/display/ENTERPRISE/Using+personal+access+
   `expires_in` (1-366 or `none`) and permission levels. (confirmed, GitHub docs) The adapter
   prefills `name` and `expires_in` (`rotate_every_days + grace_days + 14`, capped at 366).
 - Classic: GitHub documents no creation URL or prefill, only the UI path. The adapter opens
-  `https://github.com/settings/tokens/new` with no parameters. (URL unverified)
+  `https://github.com/settings/tokens/new?description=<token name>&scopes=<scopes of the
+  existing token>`. The `description` and `scopes` parameters come from community write-ups
+  ([jvt.me](https://www.jvt.me/posts/2022/12/04/prefill-oauth-scopes-github/),
+  [dev.to](https://dev.to/dakdevs/conveniently-link-to-a-pre-filled-new-github-personal-access-token-page-dn)),
+  not GitHub's docs. (unverified; the form stays editable) The existing token's scopes come
+  from the `X-OAuth-Scopes` header of `GET /user` (header observed live); without a usable
+  existing token the URL carries only `description`. Fine-grained permissions cannot be read
+  from a token, so nothing is copied for them.
 - Delete: Settings > Developer settings > Personal access tokens, the adapter opens
   `/settings/personal-access-tokens` (fine-grained) or `/settings/tokens` (classic).
   (UI path confirmed; direct URLs unverified)

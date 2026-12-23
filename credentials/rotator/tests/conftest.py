@@ -38,6 +38,14 @@ elif args[:2] == ["edit", "item"]:
     db = [new if i["id"] == new["id"] else i for i in db]
     json.dump(db, open(os.environ["FAKE_BW_DB"], "w"))
     print(json.dumps(new))
+elif args[:2] == ["create", "item"]:
+    new = json.loads(base64.b64decode(sys.stdin.read()))
+    new["id"] = "created-" + str(len(db) + 1)
+    db.append(new)
+    json.dump(db, open(os.environ["FAKE_BW_DB"], "w"))
+    print(json.dumps(new))
+elif args[:2] == ["delete", "item"]:
+    json.dump([i for i in db if i["id"] != args[2]], open(os.environ["FAKE_BW_DB"], "w"))
 else:
     sys.exit(2)
 """

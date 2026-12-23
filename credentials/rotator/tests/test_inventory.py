@@ -16,7 +16,9 @@ def valid() -> dict:
 
 def write(tmp_path: Path, *credentials: dict) -> Path:
     path = tmp_path / "inventory.yaml"
-    path.write_text(yaml.safe_dump({"credentials": list(credentials)}))
+    path.write_text(
+        yaml.safe_dump({"vault": {"type": "bitwarden"}, "credentials": list(credentials)})
+    )
     return path
 
 
@@ -28,8 +30,8 @@ def test_example_inventory_loads():
         "github-fine-grained-ci",
         "runpod-main",
     ]
-    assert credentials[0].store.field == "password"
-    assert credentials[0].destinations[0].path == Path("~/projects/example/.envrc").expanduser()
+    assert credentials[0].vault.field == "password"
+    assert credentials[0].destinations[0].path == Path("~/projects/example/.envrc")
 
 
 @pytest.mark.parametrize(
@@ -41,7 +43,7 @@ def test_example_inventory_loads():
         ({"rotate_every_days": True}, "rotate_every_days"),
         ({"destinations": []}, "destinations"),
         ({"password": "hunter2"}, "unknown field password"),
-        ({"store": {"type": "bitwarden"}}, "missing item"),
+        ({"vault": {}}, "missing item"),
         ({"destinations": [{"type": "envfile", "path": "x"}]}, "missing var"),
     ],
 )
@@ -79,6 +81,7 @@ def test_check_command(tmp_path):
 
 def config_with_provider(**credential):
     return {
+        "vault": {"type": "bitwarden"},
         "providers": [
             {"id": "jira", "type": "jira-data-center", "settings": {"base_url": "https://j"}}
         ],
@@ -110,3 +113,27 @@ def test_credential_settings_override_the_provider_s():
 def test_bad_provider_entries_are_rejected(providers, message):
     with pytest.raises(inventory.InventoryError, match=message):
         inventory.validate({"providers": providers, "credentials": []}, "test")
+
+
+def test_credentials_need_a_configured_vault():
+    config = {"credentials": [valid()]}
+    with pytest.raises(inventory.InventoryError, match="no vault configured"):
+        inventory.validate(config, "test")
+
+
+def test_vault_type_must_be_supported():
+    with pytest.raises(inventory.InventoryError, match="vault.type"):
+        inventory.validate({"vault": {"type": "keepass"}, "credentials": []}, "test")
+
+
+def test_a_credential_takes_its_vault_type_from_the_config():
+    config = {"vault": {"type": "bitwarden"}, "credentials": [valid()]}
+    [credential] = inventory.validate(config, "test")
+    assert credential.vault.type == "bitwarden"
+
+
+def test_a_credential_cannot_choose_its_own_vault_type():
+    entry = {**valid(), "vault": {"type": "bitwarden", "item": "i"}}
+    config = {"vault": {"type": "bitwarden"}, "credentials": [entry]}
+    with pytest.raises(inventory.InventoryError, match="unknown field type"):
+        inventory.validate(config, "test")

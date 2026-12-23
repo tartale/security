@@ -17,7 +17,7 @@ def credential(id="c", days=30, last_rotated=None):
         id=id,
         provider="p",
         mode="auto",
-        store=inventory.Store(type="bitwarden", item="i"),
+        vault=inventory.Vault(type="bitwarden", item="i"),
         destinations=[],
         rotate_every_days=days,
         last_rotated=last_rotated,
@@ -79,7 +79,9 @@ def test_due_prefers_the_latest_of_log_and_inventory(tmp_path):
 
 def write_inventory(tmp_path, *credentials):
     path = tmp_path / "inventory.yaml"
-    path.write_text(yaml.safe_dump({"credentials": list(credentials)}))
+    path.write_text(
+        yaml.safe_dump({"vault": {"type": "bitwarden"}, "credentials": list(credentials)})
+    )
     return path
 
 
@@ -88,7 +90,7 @@ def entry(id, days, last_rotated=None):
         "id": id,
         "provider": "runpod",
         "mode": "assisted",
-        "store": {"type": "bitwarden", "item": "i"},
+        "vault": {"item": "i"},
         "destinations": [{"type": "envfile", "path": "/tmp/x", "var": "V"}],
         "rotate_every_days": days,
     }

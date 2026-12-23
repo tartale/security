@@ -12,8 +12,8 @@ Cloudflare, Jira Data Center, Bitwarden) and distributing them to Bitwarden and
 
 Scaffolded: Python 3.11+ with typer, built from scratch (not on keyrotate). Source in
 `src/rotator/`, tests in `tests/`. The CLI is mounted in the root `./security` command and owns dev steps:
-`./security credentials lint|test [pytest args]`, `./security credentials --init` (interactive setup) and
-`./security credentials rotate --check`. Dependencies are pinned by major only. Work is tracked in
+`./security credentials lint|test [pytest args]`, `./security credentials --init` (interactive
+setup) and `./security credentials rotate --check`. Dependencies are pinned by major only. Work is tracked in
 GitHub issues; the roadmap in `README.md` maps to them.
 
 ## Hard rules (security)
@@ -25,19 +25,22 @@ GitHub issues; the roadmap in `README.md` maps to them.
   `inventory.example.yaml` only; gitignore the real inventory and any `.env*` files.
 - Tests must use mocked HTTP and throwaway tokens. Never run tests against live
   production credentials.
-- Order of operations is fixed: create -> verify -> write to store -> write to
+- Order of operations is fixed: create -> verify -> write to vault -> write to
   destinations -> post-verify -> revoke old. Do not revoke the old credential until
   every destination succeeded.
 - Destructive or irreversible actions (revoke, overwrite) require a dry-run path and
   explicit confirmation by default.
-- Assisted providers open console URLs in the system browser. Do not drive the user's
-  browser or handle their passwords/cookies.
+- Assisted providers open console URLs in the desktop browser (or print them without a
+  desktop). Do not drive the user's browser or handle their passwords/cookies.
+- Old values are saved to private files under `backups/` before any overwrite and kept; they
+  are secrets, never print them.
 
 ## Architecture conventions
 
 - Provider adapter: `capability` (`auto` | `assisted`), `create`, `verify`, `revoke`,
-  `console_url`.
-- Destination adapter: `write`, `read_current` (for backup/rollback).
+  `console_url(current)`.
+- Destination adapter: `write`, `read_current` (for backup/rollback), `current_secret`,
+  `backup_type`.
 - Adapters are small, independent, and individually testable. One file per provider.
 - Every adapter documents its source of truth (API docs URL) and a verification status
   in `docs/providers.md`.

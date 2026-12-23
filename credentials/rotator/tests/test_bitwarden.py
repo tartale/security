@@ -6,7 +6,7 @@ import pytest
 
 from conftest import ITEM
 from rotator import destinations
-from rotator.destinations import Bitwarden, DestinationError
+from rotator.destinations import Bitwarden, DestinationError, bitwarden
 
 
 def stored(db: Path) -> dict:
@@ -51,9 +51,54 @@ def test_backup_repr_hides_item(vault):
     assert "old-secret" not in repr(Bitwarden("Cloudflare DNS token").read_current())
 
 
-def test_missing_item_is_a_clean_error(vault):
-    with pytest.raises(DestinationError, match="Not found"):
-        Bitwarden("nope").write("x")
+def test_a_missing_item_is_created_as_a_login(vault, tmp_path):
+    Bitwarden("new item").write("fresh-secret")
+    created = json.loads(vault.read_text())[-1]
+    assert (created["type"], created["name"]) == (1, "new item")
+    assert created["login"]["password"] == "fresh-secret"
+    assert "fresh-secret" not in (tmp_path / "argv.log").read_text()
+    assert len(json.loads(vault.read_text())) == 2
+
+
+def test_a_missing_item_with_a_custom_field_keeps_the_secret_in_that_field(vault):
+    Bitwarden("new item", "api").write("fresh-secret")
+    created = json.loads(vault.read_text())[-1]
+    assert created["login"]["password"] is None
+    assert created["fields"] == [
+        {"name": "api", "value": "fresh-secret", "type": 1, "linkedId": None}
+    ]
+
+
+def test_restoring_a_created_item_deletes_it(vault):
+    adapter = Bitwarden("new item")
+    backup = adapter.read_current()
+    assert backup.item is None
+    adapter.write("fresh-secret")
+    adapter.restore(backup)
+    assert json.loads(vault.read_text()) == [ITEM]
+
+
+def test_restoring_when_nothing_was_created_does_nothing(vault):
+    adapter = Bitwarden("new item")
+    adapter.restore(adapter.read_current())
+    assert json.loads(vault.read_text()) == [ITEM]
+
+
+def test_other_bw_errors_are_not_mistaken_for_a_missing_item(vault, monkeypatch):
+    monkeypatch.setenv("FAKE_BW_PASSWORD", "x")
+    monkeypatch.delenv("BW_SESSION")
+    with pytest.raises(DestinationError, match="BW_SESSION"):
+        Bitwarden("new item").write("x")
+    assert json.loads(vault.read_text()) == [ITEM]
+
+
+def test_current_secret_reads_the_login_password_or_the_custom_field(vault):
+    assert Bitwarden("Cloudflare DNS token").current_secret() == "old-secret"
+    item = dict(ITEM, fields=[{"name": "api", "value": "from-field", "type": 1}])
+    vault.write_text(json.dumps([item]))
+    assert Bitwarden("Cloudflare DNS token", "api").current_secret() == "from-field"
+    assert Bitwarden("Cloudflare DNS token", "other").current_secret() is None
+    assert Bitwarden("no such item").current_secret() is None
 
 
 def test_requires_session(vault, monkeypatch):
@@ -64,8 +109,36 @@ def test_requires_session(vault, monkeypatch):
 
 def test_requires_bw_binary(vault, monkeypatch):
     monkeypatch.setenv("PATH", "/nonexistent")
-    with pytest.raises(DestinationError, match="bw not found"):
+    with pytest.raises(DestinationError, match="is not installed"):
         Bitwarden("Cloudflare DNS token").read_current()
+
+
+def which_only(monkeypatch, *tools):
+    monkeypatch.setattr(
+        bitwarden.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool in tools else None
+    )
+
+
+def test_missing_bw_message_offers_each_installed_installer_on_its_own_line(monkeypatch):
+    which_only(monkeypatch, "brew", "npm")
+    lines = bitwarden.missing_message().splitlines()
+    assert lines[-2:] == ["brew install bitwarden-cli", "npm install -g @bitwarden/cli"]
+    assert "Install it with either:" in lines
+
+
+def test_missing_bw_message_with_one_installer_shows_only_that_command(monkeypatch):
+    which_only(monkeypatch, "npm")
+    message = bitwarden.missing_message()
+    assert message.splitlines()[-1] == "npm install -g @bitwarden/cli"
+    assert "brew" not in message
+
+
+def test_missing_bw_message_without_any_installer_says_to_install_one_first(monkeypatch):
+    which_only(monkeypatch)
+    message = bitwarden.missing_message()
+    assert "install one of them first" in message
+    assert "brew install bitwarden-cli" in message
+    assert "npm install -g @bitwarden/cli" in message
 
 
 def test_item_without_login_cannot_hold_password(vault):

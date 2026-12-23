@@ -5,17 +5,17 @@ Everything here is a proposal to be challenged, not a spec.
 ## Core flow (per credential)
 
 ```
-create -> verify -> store (Bitwarden) -> distribute (env/envrc) -> post-verify -> revoke old
+create -> verify -> vault (Bitwarden) -> distribute (env/envrc) -> post-verify -> revoke old
 ```
 
 - The old credential stays valid until every destination has succeeded.
 - Exception: providers that roll in place (`rolls_in_place`, e.g. Cloudflare) invalidate the
   old secret at `create`, so there is no fallback and no `revoke` step. The flow engine must
-  write the store first, retry failed writes, and keep the new secret in memory until every
+  write the vault first, retry failed writes, and keep the new secret in memory until every
   destination has it or the user decides.
 - Any failure before `revoke` leaves the old credential working and reports which step
-  failed. Destination adapters keep a backup (`read_current`) so a partial write can be
-  rolled back.
+  failed. Destination adapters can read their current state (`read_current`), which is saved to
+  a backup file before the first write so a partial write can be rolled back or restored later.
 - `revoke` is `auto` where the provider supports it, otherwise the tool opens the console
   page for the old credential and asks you to confirm when done.
 
@@ -23,17 +23,26 @@ create -> verify -> store (Bitwarden) -> distribute (env/envrc) -> post-verify -
 
 `credentials rotate ID [--dry-run] [--yes]` (`src/rotator/flow.py`):
 
-1. Confirm the overwrite (`--yes` answers this one question; manual-step acknowledgements are
+1. Confirm the overwrite: the prompt lists every target and the backup directory and ends with
+   the yes/no question (`--yes` answers this one question; manual-step acknowledgements are
    never auto-answered).
-2. Obtain the secret: `create()` for `auto`, or open `console_url()` and read a hidden prompt
-   for `assisted`.
-3. `verify`, then read a backup from every target (the store first, then each destination).
+2. Obtain the secret: `create()` for `auto`, or open `console_url(current)` (the existing secret,
+   read best-effort from the first target that has one, lets a provider prefill the form) and
+   read a hidden prompt for `assisted`.
+3. `verify`, then read a backup from every target (the vault first, then each destination) and
+   save it with `rotator.backups` to `<config dir>/backups/<id>-<UTC timestamp>.json`
+   (`0600` in a `0700` directory, one file per rotation, never deleted). Saving failing stops
+   the rotation before any write.
 4. Write every target. If one fails, restore the ones already written and stop; the old
    credential is never revoked on failure. For providers that roll in place there is nothing
    to restore to, so a failed write is retried (with confirmation) until every target has the
    new value or the user declines, and the error lists what was not written.
 5. `verify` again, then open `revoke_url()` and ask the user to confirm the old credential is
    revoked. Exit 0 = done, 1 = failed, 2 = rotated but the old credential is still active.
+
+`credentials rotate ID --restore` (`flow.restore`) puts back the newest backup for that ID after
+a confirmation. It refuses a backup whose targets differ from the configured ones and does not
+un-revoke anything at the provider.
 
 The inventory `mode` must equal the adapter's capability.
 
@@ -68,12 +77,15 @@ Destination adapter:
 
 | Member | Purpose |
 |---|---|
-| `read_current()` | Return a backup handle (held in memory, hidden from `repr`) for rollback |
+| `read_current()` | Return a backup (a dataclass of plain values, `backup_type`, hidden from `repr`) for rollback and the backup file |
+| `current_secret()` | The secret stored now, or `None`; used to prefill console forms |
 | `write(secret)` | Write the new value |
 | `restore(backup)` | Put the backed-up state back |
 
 Adapters live in `src/rotator/destinations/`, built from inventory entries by
-`for_destination` / `for_store`.
+`for_destination` / `for_vault`. A destination's `path` is kept as written; `expand_path`
+substitutes `$VAR` / `${VAR}` and a leading `~` when the adapter is built, and an unset variable
+is an error naming it.
 
 - `envfile`: replaces every `VAR=` / `export VAR=` line, appends if absent (with `export` only
   for `*.envrc`), keeps other lines and the file mode (new files are `0600`), writes atomically,
@@ -83,8 +95,13 @@ Adapters live in `src/rotator/destinations/`, built from inventory entries by
   the secret never reaches argv. Needs `bw` on `PATH` and a session: `BW_SESSION` from the
   environment, or `ensure_session` unlocks with a hidden master-password prompt (`bw status`,
   then `bw unlock --passwordenv ... --raw` with the password only in the child's environment).
-  The tool never logs in; run `bw login --apikey` once.
-  `password` writes `login.password`; any other `field` is a custom hidden field.
+  The tool never logs in; run `bw login --apikey` once. A missing `bw` is an error that offers
+  every installer present (`brew install bitwarden-cli`, `npm install -g @bitwarden/cli`), one
+  command per line; `--init` refuses to set up the vault without it.
+  `password` writes `login.password`; any other `field` is a custom hidden field. An item that
+  does not exist is created as a Login on first write (`bw create item`, JSON on stdin) and
+  deleted again if the rotation rolls back; reading a missing item relies on `bw`'s `Not found.`
+  message. (Create, delete and the message are unverified against a real vault.)
 
 Destinations in scope: `envfile` (covers `.env` and `.envrc`) and `bitwarden` (via the
 `bw` CLI).
@@ -95,7 +112,15 @@ One YAML file, `credentials/credentials.yaml`, holds the providers and every cre
 file is gitignored; ship `inventory.example.yaml`. `./security credentials --init` builds it
 interactively (`src/rotator/wizard.py`). Sketch:
 
+One file, `credentials/credentials.yaml` (override with `ROTATOR_INVENTORY`), written by
+`./security credentials --init` (`src/rotator/wizard.py`). The wizard asks for the vault first (a
+missing tool is fatal), then providers, then credentials; it starts with empty prompts, keeps
+what the file holds and saves after every addition. On a terminal it uses `questionary`
+(arrow-key lists, editable text); with piped input it falls back to plain prompts.
+
 ```yaml
+vault:
+  type: bitwarden         # where secrets are kept; the only supported type
 providers:                # optional; shared settings, referenced by id
   - { id: cloudflare, type: cloudflare, settings: { manager_token_env: CLOUDFLARE_ROTATOR_TOKEN } }
 credentials:
@@ -103,9 +128,9 @@ credentials:
     provider: cloudflare   # a provider id or a provider type
     mode: auto
     provider_ref: { token_id: "<token id>" }
-    store: { type: bitwarden, item: "Cloudflare DNS token", field: password }
+    vault: { item: "Cloudflare DNS token", field: password }   # field is optional
     destinations:
-      - { type: envfile, path: ~/projects/site/.envrc, var: CLOUDFLARE_API_TOKEN }
+      - { type: envfile, path: $PROJECTS/site/.envrc, var: CLOUDFLARE_API_TOKEN }
     rotate_every_days: 90
     grace_days: 0
 ```
@@ -113,7 +138,8 @@ credentials:
 A credential naming a provider id takes the provider's type and merges its `settings` under the
 credential's own `provider_ref`. `credentials rotate --check` validates the file (unknown fields are rejected so a stray secret value or typo
 fails loudly). Optional per-credential fields: `kind`, `grace_days` (default 0), `notes`;
-`store.field` defaults to `password`; `last_rotated` (a date) seeds `rotate --due` for
+`vault.field` defaults to `password`; a credential's `vault` has no `type` (it comes from the
+top-level `vault`), and credentials need a top-level `vault`; `last_rotated` (a date) seeds `rotate --due` for
 credentials rotated before the tool existed.
 
 Per-credential fields to decide: cadence, grace period, who else consumes it, and a
@@ -134,7 +160,7 @@ free-text note for manual follow-ups (for example, "also set in CI").
 
 ## Bitwarden handling
 
-- Used as the central store and as a provider.
+- Used as the vault and as a provider.
 - Automation login uses the personal API key (`bw login --apikey`) then `bw unlock`.
 - Rotating Bitwarden's own API key breaks the tool's login, so it is last and manual:
   rotate in the web UI, then update the tool's own configuration.

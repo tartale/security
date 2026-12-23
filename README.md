@@ -5,6 +5,7 @@ Personal security tooling. One root CLI, `./security`, controls every subproject
 ```
 ./security --help
 ./security credentials --help   # rotate, test, lint; see credentials/rotator/
+./security credentials --init   # interactive setup of the vault, providers and credentials
 ./security lint                         # lint every project
 ./security test                         # test every project
 ```

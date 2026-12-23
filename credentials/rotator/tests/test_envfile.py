@@ -107,3 +107,24 @@ def test_missing_directory_is_a_clean_error(tmp_path):
         EnvFile(tmp_path / "nope" / ".env", "TOKEN").write("t")
     assert os.listdir(tmp_path) == []
 
+
+def test_current_secret_reads_bare_quoted_and_exported_values(tmp_path):
+    path = tmp_path / ".envrc"
+    path.write_text("A=1\nexport T='quoted value'\nBARE=plain\nDQ=\"double\"\n")
+    assert EnvFile(path, "T").current_secret() == "quoted value"
+    assert EnvFile(path, "BARE").current_secret() == "plain"
+    assert EnvFile(path, "DQ").current_secret() == "double"
+
+
+def test_current_secret_is_none_when_the_variable_or_file_is_missing(tmp_path):
+    path = tmp_path / ".env"
+    path.write_text("A=1\nEMPTY=\n")
+    assert EnvFile(path, "NOPE").current_secret() is None
+    assert EnvFile(path, "EMPTY").current_secret() is None
+    assert EnvFile(tmp_path / "absent", "A").current_secret() is None
+
+
+def test_current_secret_uses_the_last_assignment(tmp_path):
+    path = tmp_path / ".env"
+    path.write_text("T=first\nT=second\n")
+    assert EnvFile(path, "T").current_secret() == "second"

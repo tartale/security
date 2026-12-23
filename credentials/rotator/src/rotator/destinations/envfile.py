@@ -17,6 +17,8 @@ class EnvFileBackup:
 class EnvFile:
     """A `.env` or `.envrc` file holding `VAR=value` (or `export VAR=value`) lines."""
 
+    backup_type = EnvFileBackup
+
     def __init__(self, path: Path, var: str) -> None:
         self.path = path.resolve()
         self.var = var
@@ -29,6 +31,15 @@ class EnvFile:
             return EnvFileBackup(None)
         except OSError as e:
             raise DestinationError(f"{self.path}: {e.strerror}") from e
+
+    def current_secret(self) -> str | None:
+        value = None
+        for line in (self.read_current().content or "").splitlines():
+            if self._assignment.match(line):
+                value = line.split("=", 1)[1].strip()
+        if value and len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        return value or None
 
     def write(self, secret: str) -> None:
         backup = self.read_current()

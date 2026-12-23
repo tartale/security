@@ -5,6 +5,8 @@ empty prompt, keeps everything already in the file, and saves after each additio
 """
 
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ import questionary
 import typer
 
 from rotator import inventory
+from rotator.destinations import bitwarden
 
 
 @dataclass(frozen=True)
@@ -63,9 +66,52 @@ SPECS: dict[str, Spec] = {
 }
 
 
+_indent = ""
+
+
+@contextmanager
+def _section() -> Iterator[None]:
+    """Questions asked inside are indented under the question that opened the section."""
+    global _indent
+    outer = _indent
+    _indent += "  "
+    try:
+        yield
+    finally:
+        _indent = outer
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _text(prompt: str, default: str | None = None, show_default: bool = True) -> str:
+    """A line of text with full editing on a terminal (the default is pre-filled); no default
+    means an answer is required. Plain prompts when input is piped (tests)."""
+    prompt = _indent + prompt
+    if not _interactive():
+        return typer.prompt(prompt, default=default, show_default=show_default)
+    while True:
+        answer = questionary.text(prompt, default=default or "").ask()
+        if answer is None:
+            raise typer.Abort()
+        if answer or default is not None:
+            return answer
+
+
+def _confirm(prompt: str, default: bool) -> bool:
+    prompt = _indent + prompt
+    if not _interactive():
+        return typer.confirm(prompt, default=default)
+    answer = questionary.confirm(prompt, default=default).ask()
+    if answer is None:
+        raise typer.Abort()
+    return answer
+
+
 def _ask(field: Field) -> str | None:
     default = field.default if field.default or field.required else ""
-    value = typer.prompt(field.prompt, default=default, show_default=bool(field.default))
+    value = _text(field.prompt, default, show_default=bool(field.default))
     return value.strip() or None
 
 
@@ -76,7 +122,8 @@ def _fields(fields: tuple[Field, ...]) -> dict[str, str]:
 
 def _choose(prompt: str, options: list[str], default: str | None = None) -> str:
     """Arrow-key list on a terminal; typing one of the names otherwise (pipes, tests)."""
-    if sys.stdin.isatty() and sys.stdout.isatty():
+    prompt = _indent + prompt
+    if _interactive():
         picked = questionary.select(prompt, choices=options, default=default).ask()
         if picked is None:
             raise typer.Abort()
@@ -90,7 +137,7 @@ def _choose(prompt: str, options: list[str], default: str | None = None) -> str:
 
 def _days(prompt: str, default: int) -> int:
     while True:
-        value = typer.prompt(prompt, default=str(default)).strip()
+        value = _text(prompt, str(default)).strip()
         if value.isdecimal() and int(value) >= 1:
             return int(value)
         typer.echo("  enter a whole number of days, 1 or more")
@@ -98,7 +145,7 @@ def _days(prompt: str, default: int) -> int:
 
 def _new_id(prompt: str, taken: set[str], default: str | None = None) -> str:
     while True:
-        value = typer.prompt(prompt, default=default).strip()
+        value = _text(prompt, default).strip()
         if value and value not in taken:
             return value
         typer.echo(f"  {value!r} is empty or already used")
@@ -127,7 +174,7 @@ def _env_file(known: list[str]) -> str:
         picked = _choose("Env file", [*known, NEW_ENV_FILE], known[0])
         if picked != NEW_ENV_FILE:
             return picked
-    return typer.prompt("Env file path (e.g. ~/projects/x/.envrc)")
+    return _text("Env file path (~ and $VAR are expanded when used, e.g. $PROJECTS/x/.envrc)")
 
 
 def _add_destinations(data: dict[str, Any]) -> list[dict[str, str]]:
@@ -136,11 +183,39 @@ def _add_destinations(data: dict[str, Any]) -> list[dict[str, str]]:
     while True:
         path = _env_file(known)
         destinations.append(
-            {"type": "envfile", "path": path, "var": typer.prompt("Variable name in that file")}
+            {"type": "envfile", "path": path, "var": _text("Variable name in that file")}
         )
         known = [p for p in known if p != path]
-        if not typer.confirm("Add another env file?", default=False):
+        if not _confirm("Add another env file?", False):
             return destinations
+
+
+PASSWORD_FIELD = "login password"
+CUSTOM_FIELD = "custom field"
+
+
+def _vault_entry(credential_id: str) -> dict[str, str]:
+    """Where in the vault the secret lives: an item, and the login password or a custom field."""
+    entry = {"item": _text("Vault item name (created if it does not exist)", credential_id)}
+    where = _choose("Hold the secret in", [PASSWORD_FIELD, CUSTOM_FIELD], PASSWORD_FIELD)
+    if where == CUSTOM_FIELD:
+        entry["field"] = _text("Custom field name", credential_id)
+    return entry
+
+
+# Each vault type's command-line tool must exist before the vault can be set up.
+VAULT_REQUIREMENTS = {"bitwarden": bitwarden.require_bw}
+
+
+def _configure_vault(data: dict[str, Any], path: Path) -> None:
+    if "vault" in data:
+        return
+    types = sorted(inventory.VAULT_TYPES)
+    vault_type = _choose("Vault (where secrets are kept)", types, types[0])
+    VAULT_REQUIREMENTS[vault_type]()
+    data["vault"] = {"type": vault_type}
+    inventory.save(path, data)
+    typer.echo(f"  saved vault {vault_type}")
 
 
 def _add_credential(data: dict[str, Any], path: Path) -> None:
@@ -164,10 +239,7 @@ def _add_credential(data: dict[str, Any], path: Path) -> None:
     ref = _fields(spec.ref)
     if ref:
         entry["provider_ref"] = ref
-    entry["store"] = {
-        "type": "bitwarden",
-        "item": typer.prompt("Bitwarden item name", default=entry["id"]),
-    }
+    entry["vault"] = _vault_entry(entry["id"])
     entry["destinations"] = _add_destinations(data)
     entry["rotate_every_days"] = _days("Rotate every how many days", 90)
     data["credentials"].append(entry)
@@ -180,12 +252,15 @@ def run(path: Path) -> None:
     typer.echo(
         f"{path}: {len(data['providers'])} providers, {len(data['credentials'])} credentials kept"
     )
-    while typer.confirm("Add a provider?", default=not data["providers"]):
-        _add_provider(data, path)
+    _configure_vault(data, path)
+    while _confirm("Add a provider?", not data["providers"]):
+        with _section():
+            _add_provider(data, path)
     if not data["providers"]:
         typer.echo("Credentials need a provider; run --init again to add one.")
         return
-    while typer.confirm("Add a credential?", default=not data["credentials"]):
-        _add_credential(data, path)
+    while _confirm("Add a credential?", not data["credentials"]):
+        with _section():
+            _add_credential(data, path)
     inventory.save(path, data)
     typer.echo(f"saved {path}")

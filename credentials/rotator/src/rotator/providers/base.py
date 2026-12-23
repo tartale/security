@@ -27,4 +27,7 @@ class AutoProvider(Provider, Protocol):
 
 
 class AssistedProvider(Provider, Protocol):
-    def console_url(self) -> str: ...
+    def console_url(self, current: str | None = None) -> str:
+        """Where the user creates the new secret; `current` (the existing secret, if known)
+        lets a provider prefill the form to match it."""
+        ...

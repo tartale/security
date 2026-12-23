@@ -11,7 +11,7 @@ class RunPod:
     capability = "assisted"
     rolls_in_place = False
 
-    def console_url(self) -> str:
+    def console_url(self, current: str | None = None) -> str:
         return CONSOLE_URL
 
     def revoke_url(self) -> str:

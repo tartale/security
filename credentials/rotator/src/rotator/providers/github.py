@@ -27,9 +27,7 @@ class GitHub:
         self.kind = kind
         self.token_name = token_name[:MAX_NAME_LENGTH]
         self.expiry_days = min(expiry_days, MAX_EXPIRY_DAYS)
-        self._api = (
-            "https://api.github.com" if host == DEFAULT_HOST else f"https://{host}/api/v3"
-        )
+        self._api = "https://api.github.com" if host == DEFAULT_HOST else f"https://{host}/api/v3"
 
     @classmethod
     def from_credential(cls, credential: inventory.Credential, enterprise: bool) -> "GitHub":
@@ -39,9 +37,7 @@ class GitHub:
             names = ", ".join(sorted(unknown))
             raise ProviderError(f"{credential.id}: github provider_ref: unknown field {names}")
         if credential.kind not in KINDS:
-            raise ProviderError(
-                f"{credential.id}: github needs kind: {' or '.join(sorted(KINDS))}"
-            )
+            raise ProviderError(f"{credential.id}: github needs kind: {' or '.join(sorted(KINDS))}")
         host = ref.get("host", None if enterprise else DEFAULT_HOST)
         if not host:
             raise ProviderError(f"{credential.id}: github-enterprise needs provider_ref.host")
@@ -50,11 +46,25 @@ class GitHub:
         expiry_days = credential.rotate_every_days + credential.grace_days + EXPIRY_SLACK_DAYS
         return cls(host, credential.kind, ref.get("token_name", credential.id), expiry_days)
 
-    def console_url(self) -> str:
+    def console_url(self, current: str | None = None) -> str:
         if self.kind == "classic":
-            return f"https://{self.host}/settings/tokens/new"
+            fields = {"description": self.token_name}
+            scopes = self._scopes_of(current) if current else []
+            if scopes:
+                fields["scopes"] = ",".join(scopes)
+            query = urlencode(fields, safe=",:")
+            return f"https://{self.host}/settings/tokens/new?{query}"
         query = urlencode({"name": self.token_name, "expires_in": self.expiry_days})
         return f"https://{self.host}/settings/personal-access-tokens/new?{query}"
+
+    def _scopes_of(self, token: str) -> list[str]:
+        """The scopes a classic token has, from GitHub's X-OAuth-Scopes header; none if unknown."""
+        try:
+            response = send("github", "GET", f"{self._api}/user", token)
+        except ProviderError:
+            return []
+        header = response.headers.get("x-oauth-scopes", "") if response.is_success else ""
+        return [scope.strip() for scope in header.split(",") if scope.strip()]
 
     def revoke_url(self) -> str:
         if self.kind == "classic":

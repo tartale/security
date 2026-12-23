@@ -17,7 +17,7 @@ PROVIDERS = {
     "bitwarden",
 }
 MODES = {"auto", "assisted"}
-STORE_TYPES = {"bitwarden"}
+VAULT_TYPES = {"bitwarden"}
 DESTINATION_TYPES = {"envfile"}
 
 
@@ -26,7 +26,7 @@ class InventoryError(Exception):
 
 
 @dataclass(frozen=True)
-class Store:
+class Vault:
     type: str
     item: str
     field: str = "password"
@@ -53,7 +53,7 @@ class Credential:
     id: str
     provider: str
     mode: str
-    store: Store
+    vault: Vault
     destinations: list[Destination]
     rotate_every_days: int
     provider_ref: dict[str, Any] = field(default_factory=dict)
@@ -106,10 +106,19 @@ def _date(value: Any, where: str) -> date | None:
     raise InventoryError(f"{where}: expected a date like 2026-10-26")
 
 
-def _store(raw: Any, where: str) -> Store:
-    data = _mapping(raw, where, {"type", "item"}, {"field"})
-    return Store(
-        type=_choice(data["type"], f"{where}.type", STORE_TYPES),
+def _vault_type(raw: Any, source: str) -> str | None:
+    if raw is None:
+        return None
+    data = _mapping(raw, f"{source}: vault", {"type"}, set())
+    return _choice(data["type"], f"{source}: vault.type", VAULT_TYPES)
+
+
+def _vault(raw: Any, where: str, vault_type: str | None) -> Vault:
+    if vault_type is None:
+        raise InventoryError(f"{where}: no vault configured; run `./security credentials --init`")
+    data = _mapping(raw, where, {"item"}, {"field"})
+    return Vault(
+        type=vault_type,
         item=_text(data["item"], f"{where}.item"),
         field=_text(data.get("field", "password"), f"{where}.field"),
     )
@@ -119,18 +128,20 @@ def _destination(raw: Any, where: str) -> Destination:
     data = _mapping(raw, where, {"type", "path", "var"}, set())
     return Destination(
         type=_choice(data["type"], f"{where}.type", DESTINATION_TYPES),
-        path=Path(_text(data["path"], f"{where}.path")).expanduser(),
+        path=Path(_text(data["path"], f"{where}.path")),
         var=_text(data["var"], f"{where}.var"),
     )
 
 
-def _credential(raw: Any, index: int, provider_configs: dict[str, ProviderConfig]) -> Credential:
+def _credential(
+    raw: Any, index: int, provider_configs: dict[str, ProviderConfig], vault_type: str | None
+) -> Credential:
     cred_id = raw.get("id") if isinstance(raw, dict) else None
     where = f"credentials[{index}]" if cred_id is None else f"credential {cred_id}"
     data = _mapping(
         raw,
         where,
-        {"id", "provider", "mode", "store", "destinations", "rotate_every_days"},
+        {"id", "provider", "mode", "vault", "destinations", "rotate_every_days"},
         {"provider_ref", "kind", "grace_days", "notes", "last_rotated"},
     )
     destinations = data["destinations"]
@@ -148,7 +159,7 @@ def _credential(raw: Any, index: int, provider_configs: dict[str, ProviderConfig
         id=_text(data["id"], f"{where}.id"),
         provider=provider,
         mode=_choice(data["mode"], f"{where}.mode", MODES),
-        store=_store(data["store"], f"{where}.store"),
+        vault=_vault(data["vault"], f"{where}.vault", vault_type),
         destinations=[
             _destination(d, f"{where}.destinations[{i}]") for i, d in enumerate(destinations)
         ],
@@ -192,14 +203,16 @@ def _unique(ids: list[str], what: str) -> None:
 
 def validate(raw: Any, source: str) -> list[Credential]:
     """Check a parsed config and return its credentials with provider settings applied."""
-    data = _mapping(raw, source, {"credentials"}, {"providers"})
+    data = _mapping(raw, source, {"credentials"}, {"providers", "vault"})
+    vault_type = _vault_type(data.get("vault"), source)
     provider_configs = [
         _provider_config(p, i) for i, p in enumerate(_list(data, "providers", source))
     ]
     _unique([p.id for p in provider_configs], "provider")
     by_id = {p.id: p for p in provider_configs}
     credentials = [
-        _credential(c, i, by_id) for i, c in enumerate(_list(data, "credentials", source))
+        _credential(c, i, by_id, vault_type)
+        for i, c in enumerate(_list(data, "credentials", source))
     ]
     _unique([c.id for c in credentials], "credential")
     return credentials

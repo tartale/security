@@ -1,7 +1,9 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol, cast
 
+from rotator import backups as backup_files
 from rotator import destinations, inventory
 from rotator.destinations import Destination, DestinationError
 from rotator.providers import AssistedProvider, AutoProvider, Provider, ProviderError
@@ -41,9 +43,10 @@ class Outcome:
 
 
 def targets_for(credential: inventory.Credential) -> list[Target]:
-    """The store first, then each destination."""
-    store = credential.store
-    targets = [Target(f"{store.type} {store.item}", destinations.for_store(store))]
+    """The vault first, then each destination."""
+    vault = credential.vault
+    where = "login password" if vault.field == "password" else f"field {vault.field}"
+    targets = [Target(f"{vault.type} {vault.item} ({where})", destinations.for_vault(vault))]
     for d in credential.destinations:
         targets.append(Target(f"{d.path} {d.var}", destinations.for_destination(d)))
     return targets
@@ -70,17 +73,16 @@ def rotate(
     targets: Sequence[Target],
     prompter: Prompter,
     report: Report,
+    backup_dir: Path,
 ) -> Outcome:
-    """create -> verify -> store -> destinations -> verify -> revoke old.
+    """create -> verify -> vault -> destinations -> verify -> revoke old.
 
     The old credential is revoked only after every target has the new one.
     """
-    if not prompter.confirm(
-        f"Rotate {credential.id}? This overwrites {len(targets)} stored value(s)."
-    ):
+    if not prompter.confirm(_overwrite_warning(credential, provider, targets, backup_dir)):
         raise RotationError("cancelled")
 
-    secret = _obtain(provider, prompter, report)
+    secret = _obtain(provider, targets, prompter, report)
     try:
         provider.verify(secret)
     except ProviderError as e:
@@ -88,6 +90,13 @@ def rotate(
     report("verify", "ok")
 
     backups = _read_backups(targets)
+    try:
+        saved = backup_files.save(
+            backup_dir, credential.id, [(t.label, b) for t, b in zip(targets, backups, strict=True)]
+        )
+    except DestinationError as e:
+        raise RotationError(f"could not save the backup: {e}") from e
+    report("backup", str(saved))
     if provider.rolls_in_place:
         _write_with_retry(targets, secret, prompter, report)
     else:
@@ -102,13 +111,78 @@ def rotate(
     return Outcome(old_revoked=_revoke_old(provider, prompter, report))
 
 
-def _obtain(provider: Provider, prompter: Prompter, report: Report) -> str:
+def _overwrite_warning(
+    credential: inventory.Credential,
+    provider: Provider,
+    targets: Sequence[Target],
+    backup_dir: Path,
+) -> str:
+    """Facts first, the yes/no question as the last line."""
+    lines = [f"{credential.id} will overwrite:", *(f"  {t.label}" for t in targets)]
+    lines.append(f"Old values are saved to {backup_dir}/ first.")
+    if provider.rolls_in_place:
+        lines.append("The old value stops working as soon as the new one is created.")
+    lines.append(f"Rotate {credential.id}?")
+    return "\n".join(lines)
+
+
+def restore(
+    credential: inventory.Credential,
+    targets: Sequence[Target],
+    backup_dir: Path,
+    prompter: Prompter,
+    report: Report,
+) -> None:
+    """Put back the values saved before this credential's most recent rotation."""
+    path = backup_files.latest(backup_dir, credential.id)
+    if path is None:
+        raise RotationError(f"no backup of {credential.id} in {backup_dir}")
+    try:
+        saved = backup_files.load(path)
+    except DestinationError as e:
+        raise RotationError(str(e)) from e
+    if [label for label, _ in saved] != [t.label for t in targets]:
+        raise RotationError(f"{path} does not match the targets configured for {credential.id}")
+    if not prompter.confirm(
+        f"Restoring from {path} will overwrite:\n"
+        + "\n".join(f"  {t.label}" for t in targets)
+        + "\nThe old credential stays revoked at the provider."
+        + f"\nRestore {credential.id}?"
+    ):
+        raise RotationError("cancelled")
+    failures = []
+    for target, (_, data) in zip(targets, saved, strict=True):
+        try:
+            target.adapter.restore(target.adapter.backup_type(**data))
+            report(f"restore {target.label}", "ok")
+        except DestinationError as e:
+            report(f"restore {target.label}", "failed")
+            failures.append(f"{target.label}: {e}")
+    if failures:
+        raise RotationError("could not restore: " + "; ".join(failures))
+
+
+def _current_secret(targets: Sequence[Target]) -> str | None:
+    """The existing secret from the first target that has one; best effort, never fatal."""
+    for target in targets:
+        try:
+            secret = target.adapter.current_secret()
+        except DestinationError:
+            continue
+        if secret:
+            return secret
+    return None
+
+
+def _obtain(
+    provider: Provider, targets: Sequence[Target], prompter: Prompter, report: Report
+) -> str:
     try:
         if provider.capability == "auto":
             secret = cast(AutoProvider, provider).create()
             report("create", "ok")
             return secret
-        url = cast(AssistedProvider, provider).console_url()
+        url = cast(AssistedProvider, provider).console_url(_current_secret(targets))
         report("open console", url)
         prompter.open_url(url)
         secret = prompter.read_secret("Paste the new secret (hidden): ").strip()
